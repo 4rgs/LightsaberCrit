@@ -28,20 +28,67 @@ local sfxMuteUntil = 0
 local prevSFXEnabled = nil
 local soundVolumeActive = false
 local soundVolumeUntil = 0
-local prevMasterVolume = nil
+local prevChannelVolume = nil
+local volumeCVarName = nil
+
+local CHANNEL_VOLUME_CVARS = {
+    Master = "Sound_MasterVolume",
+    Music = "Sound_MusicVolume",
+    SFX = "Sound_SFXVolume",
+    Ambience = "Sound_AmbienceVolume",
+    Dialog = "Sound_DialogVolume",
+    -- The Talking Head channel has no public volume CVar; playback still
+    -- honors the channel when selected.
+}
+
+local VALID_CHANNELS = {
+    Master = true,
+    Music = true,
+    SFX = true,
+    Ambience = true,
+    Dialog = true,
+    ["Talking Head"] = true,
+}
+
+local function getCVar(name)
+    if LSaber.GetCVar then
+        return LSaber.GetCVar(name)
+    end
+    if GetCVar then
+        return GetCVar(name)
+    end
+end
+
+local function setCVar(name, value)
+    if LSaber.SetCVar then
+        return LSaber.SetCVar(name, value)
+    end
+    if SetCVar then
+        return SetCVar(name, value)
+    end
+end
+
+local function getSoundChannel()
+    local channel = LightsaberCritDB and LightsaberCritDB.soundChannel
+    if VALID_CHANNELS[channel] then
+        return channel
+    end
+    return "Master"
+end
 
 local function restoreSoundVolume()
     if not soundVolumeActive then return end
-    if prevMasterVolume ~= nil then
-        SetCVar("Sound_MasterVolume", prevMasterVolume)
+    if prevChannelVolume ~= nil and volumeCVarName then
+        setCVar(volumeCVarName, prevChannelVolume)
     end
     soundVolumeActive = false
-    prevMasterVolume = nil
+    prevChannelVolume = nil
+    volumeCVarName = nil
 end
 
 local function ensureSoundVolumeWindow()
     if not soundVolumeActive then return end
-    local now = GetTime()
+    local now = (LSaber.GetTime and LSaber.GetTime()) or GetTime()
     if now < soundVolumeUntil then
         local remaining = soundVolumeUntil - now
         if remaining < 0 then remaining = 0 end
@@ -62,13 +109,18 @@ local function applySoundVolume(duration)
     if volume < 0 then volume = 0 end
     if volume > 1 then volume = 1 end
 
-    local now = GetTime()
+    local channel = getSoundChannel()
+    local cvarName = CHANNEL_VOLUME_CVARS[channel]
+    if not cvarName then return end
+
+    local now = (LSaber.GetTime and LSaber.GetTime()) or GetTime()
     soundVolumeUntil = math.max(soundVolumeUntil, now + (duration or 0))
     if not soundVolumeActive then
-        prevMasterVolume = GetCVar("Sound_MasterVolume")
-        local prev = tonumber(prevMasterVolume) or 1
+        volumeCVarName = cvarName
+        prevChannelVolume = getCVar(cvarName)
+        local prev = tonumber(prevChannelVolume) or 1
         local newVolume = prev * volume
-        SetCVar("Sound_MasterVolume", tostring(newVolume))
+        setCVar(cvarName, tostring(newVolume))
         soundVolumeActive = true
         if LSaber.After then
             LSaber.After(duration or 0, ensureSoundVolumeWindow)
@@ -76,6 +128,23 @@ local function applySoundVolume(duration)
             C_Timer.After(duration or 0, ensureSoundVolumeWindow)
         end
     end
+end
+
+local function getSoundDelay(delayOverride)
+    local delay = tonumber(delayOverride)
+    if delay == nil and LSaber.GetCombatSoundTiming then
+        delay = select(1, LSaber.GetCombatSoundTiming())
+    end
+    if delay == nil then
+        delay = tonumber(LightsaberCritDB and LightsaberCritDB.soundDelay) or 0
+    end
+    if delay < 0 then
+        return 0
+    end
+    if delay > 1 then
+        return 1
+    end
+    return delay
 end
 
 local function resolveSound(kind)
@@ -110,35 +179,68 @@ local function debug(...)
     end
 end
 
-function LSaber.PlayCrit()
-    applySoundVolume(0.35)
-    PlaySoundFile(resolveSound("crit"), "Master")
+local function playSoundNow(soundFile, channel, duration)
+    applySoundVolume(duration)
+    if LSaber.PlaySoundFile then
+        return LSaber.PlaySoundFile(soundFile, channel)
+    end
+    if PlaySoundFile then
+        return PlaySoundFile(soundFile, channel)
+    end
 end
 
-function LSaber.PlayProc()
-    applySoundVolume(0.35)
-    PlaySoundFile(resolveSound("proc"), "Master")
+function LSaber.PreviewSoundFor(kind, soundName)
+    local soundFile = resolveSound(kind)
+    if soundName and soundName ~= "" then
+        if LSM and LSM.Fetch then
+            soundFile = LSM:Fetch("sound", soundName, true) or soundName
+        else
+            soundFile = soundName
+        end
+    end
+    return playSoundNow(soundFile, getSoundChannel(), 0.35)
 end
 
-function LSaber.PlaySwing1()
-    applySoundVolume(0.25)
-    PlaySoundFile(resolveSound("swing1"), "Master")
+local function playSound(kind, duration, delayOverride)
+    local soundFile = resolveSound(kind)
+    local channel = getSoundChannel()
+    local delay = getSoundDelay(delayOverride)
+    if delay > 0 and LSaber.After then
+        LSaber.After(delay, function()
+            playSoundNow(soundFile, channel, duration)
+        end)
+        return
+    end
+    return playSoundNow(soundFile, channel, duration)
 end
 
-function LSaber.PlaySwing2()
-    applySoundVolume(0.25)
-    PlaySoundFile(resolveSound("swing2"), "Master")
+function LSaber.GetSoundChannel()
+    return getSoundChannel()
 end
 
-function LSaber.PlaySwing(dualWield)
+function LSaber.PlayCrit(delayOverride)
+    playSound("crit", 0.35, delayOverride)
+end
+
+function LSaber.PlayProc(delayOverride)
+    playSound("proc", 0.35, delayOverride)
+end
+
+function LSaber.PlaySwing1(delayOverride)
+    playSound("swing1", 0.25, delayOverride)
+end
+
+function LSaber.PlaySwing2(delayOverride)
+    playSound("swing2", 0.25, delayOverride)
+end
+
+function LSaber.PlaySwing(dualWield, delayOverride)
     if dualWield then
         swingFlip = not swingFlip
-        applySoundVolume(0.25)
-        PlaySoundFile(resolveSound(swingFlip and "swing1" or "swing2"), "Master")
+        playSound(swingFlip and "swing1" or "swing2", 0.25, delayOverride)
         debug("SWING alt:", swingFlip and "S1" or "S2")
     else
-        applySoundVolume(0.25)
-        PlaySoundFile(resolveSound("swing1"), "Master")
+        playSound("swing1", 0.25, delayOverride)
         debug("SWING single")
     end
 end
@@ -146,7 +248,7 @@ end
 local function restoreSFXMute()
     if not sfxMuteActive then return end
     if prevSFXEnabled ~= nil then
-        SetCVar("Sound_EnableSFX", prevSFXEnabled)
+        setCVar("Sound_EnableSFX", prevSFXEnabled)
     end
     sfxMuteActive = false
     prevSFXEnabled = nil
@@ -154,7 +256,7 @@ end
 
 local function ensureSFXMuteWindow()
     if not sfxMuteActive then return end
-    local now = GetTime()
+    local now = (LSaber.GetTime and LSaber.GetTime()) or GetTime()
     if now < sfxMuteUntil then
         local remaining = sfxMuteUntil - now
         if remaining < 0 then remaining = 0 end
@@ -170,11 +272,14 @@ end
 
 function LSaber.MuteSFXFor(duration)
     if not LightsaberCritDB or not LightsaberCritDB.autoMute then return end
-    local now = GetTime()
+    -- Sound_EnableSFX also mutes PlaySoundFile(..., "SFX"). Keep the
+    -- selected addon channel audible rather than muting the user's own cue.
+    if getSoundChannel() == "SFX" then return end
+    local now = (LSaber.GetTime and LSaber.GetTime()) or GetTime()
     sfxMuteUntil = math.max(sfxMuteUntil, now + duration)
     if not sfxMuteActive then
-        prevSFXEnabled = GetCVar("Sound_EnableSFX")
-        SetCVar("Sound_EnableSFX", "0")
+        prevSFXEnabled = getCVar("Sound_EnableSFX")
+        setCVar("Sound_EnableSFX", "0")
         sfxMuteActive = true
         if LightsaberCritDB.learn then
             DEFAULT_CHAT_FRAME:AddMessage("|cff00ff88[LSaber]|r Auto-mute SFX for "..tostring(duration).."s")

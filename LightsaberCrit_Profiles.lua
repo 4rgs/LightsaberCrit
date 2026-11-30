@@ -9,7 +9,10 @@ local PROFILE_FIELDS = {
     "learn",
     "swingEnabled",
     "soundTest",
+    "soundChannel",
+    "combatSoundScope",
     "soundVolume",
+    "soundDelay",
     "soundOverrides",
 }
 

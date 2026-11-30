@@ -3,40 +3,49 @@ LSaber = LSaber or {}
 LSaber.AddonName = LSaber.AddonName or addonName or "LightsaberCrit"
 
 local f = CreateFrame("Frame")
-f:RegisterEvent("PLAYER_LOGIN")
-f:RegisterEvent("ADDON_LOADED")
+local registerEvent = LSaber.RegisterEvent or function(frame, eventName)
+    return pcall(frame.RegisterEvent, frame, eventName)
+end
+local registerUnitEvent = LSaber.RegisterUnitEvent or function(frame, eventName, unit)
+    if frame.RegisterUnitEvent then
+        return pcall(frame.RegisterUnitEvent, frame, eventName, unit)
+    end
+    return registerEvent(frame, eventName)
+end
+
+registerEvent(f, "PLAYER_LOGIN")
+registerEvent(f, "ADDON_LOADED")
+registerEvent(f, "UNIT_INVENTORY_CHANGED")
+registerEvent(f, "PLAYER_LOGOUT")
+registerUnitEvent(f, "PLAYER_SPECIALIZATION_CHANGED", "player")
+registerEvent(f, "ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
+registerEvent(f, "ACTIVE_TALENT_GROUP_CHANGED")
+registerEvent(f, "PLAYER_TALENT_UPDATE")
+registerEvent(f, "PLAYER_ROLES_ASSIGNED")
+
 local getCombatLogEventInfo
 local combatLogEvent = "COMBAT_LOG_EVENT_UNFILTERED"
 local combatLogCallback = false
-if C_CombatLogInternal and C_CombatLogInternal.GetCurrentEventInfo and f.RegisterEventCallback then
-    getCombatLogEventInfo = C_CombatLogInternal.GetCurrentEventInfo
+local useUnitCombatFallback = false
+local useInternalCombatLog = false
+local internalGetCombatLogEventInfo
+
+-- Classic Era exposes the public combat-log function/event. Forever exposes
+-- the callback-only internal combat event instead; RegisterEvent would fail.
+if LSaber.IsForever
+    and C_CombatLogInternal
+    and type(C_CombatLogInternal.GetCurrentEventInfo) == "function"
+    and type(f.RegisterEventCallback) == "function" then
+    useInternalCombatLog = true
+    internalGetCombatLogEventInfo = C_CombatLogInternal.GetCurrentEventInfo
     combatLogEvent = "COMBAT_LOG_EVENT_INTERNAL_UNFILTERED"
-    combatLogCallback = true
-elseif CombatLogGetCurrentEventInfo then
+elseif type(CombatLogGetCurrentEventInfo) == "function" then
     getCombatLogEventInfo = CombatLogGetCurrentEventInfo
+    registerEvent(f, combatLogEvent)
+elseif not LSaber.IsForever then
+    -- Older Classic clients can pass the combat payload directly to OnEvent.
+    registerEvent(f, combatLogEvent)
 end
-local useUnitCombatFallback = LSaber.IsForever and not combatLogCallback and not getCombatLogEventInfo
-if not combatLogCallback and not useUnitCombatFallback then
-    f:RegisterEvent(combatLogEvent)
-end
-if useUnitCombatFallback then
-    if f.RegisterUnitEvent then
-        f:RegisterUnitEvent("UNIT_COMBAT", "target")
-    else
-        f:RegisterEvent("UNIT_COMBAT")
-    end
-end
-f:RegisterEvent("UNIT_INVENTORY_CHANGED")
-f:RegisterEvent("PLAYER_LOGOUT")
-if f.RegisterUnitEvent then
-    f:RegisterUnitEvent("PLAYER_SPECIALIZATION_CHANGED", "player")
-else
-    f:RegisterEvent("PLAYER_SPECIALIZATION_CHANGED")
-end
-f:RegisterEvent("ACTIVE_PLAYER_SPECIALIZATION_CHANGED")
-f:RegisterEvent("ACTIVE_TALENT_GROUP_CHANGED")
-f:RegisterEvent("PLAYER_TALENT_UPDATE")
-f:RegisterEvent("PLAYER_ROLES_ASSIGNED")
 
 -- === Saved Variables ===
 local DEFAULT_DB = {
@@ -47,7 +56,10 @@ local DEFAULT_DB = {
     learn = false,        -- if true, print when auto-mute triggers
     swingEnabled = true,
     soundTest = "crit",
+    soundChannel = "Master",
     soundVolume = 1.0,
+    soundDelay = 0.0,
+    combatSoundScope = "player",
     soundOverrides = {},
     profileMode = "global",
     manualProfileKey = "global",
@@ -130,6 +142,9 @@ local function UpdateDualWieldState()
 end
 
 local function isPlayerGUID(guid)
+    if LSaber.IsSecretValue and LSaber.IsSecretValue(guid) then
+        return false
+    end
     return guid == UnitGUID("player")
 end
 
@@ -143,7 +158,41 @@ local function isPlayerInCombat()
     return false
 end
 
-local function handleCombatLog(...)
+local function getCombatSoundTiming()
+    if LSaber.GetCombatSoundTiming then
+        return LSaber.GetCombatSoundTiming()
+    end
+    local delay = tonumber(LightsaberCritDB and LightsaberCritDB.soundDelay) or 0
+    local muteDuration = tonumber(LightsaberCritDB and LightsaberCritDB.autoMuteDuration) or 0.25
+    return math.max(0, delay), math.max(0, muteDuration)
+end
+
+local function getCombatSoundScope()
+    local scope = LightsaberCritDB and LightsaberCritDB.combatSoundScope
+    if scope == "player" or scope == "nearby" or scope == "none" then
+        return scope
+    end
+    return "player"
+end
+
+local function playWithCombatTiming(playFunction)
+    local soundDelay = select(1, getCombatSoundTiming())
+    if playFunction then
+        playFunction(soundDelay)
+    end
+end
+
+local function muteAndPlay(playFunction, shouldMute)
+    local soundDelay, muteDuration = getCombatSoundTiming()
+    if shouldMute and LSaber.MuteSFXFor then
+        LSaber.MuteSFXFor(muteDuration)
+    end
+    if playFunction then
+        playFunction(soundDelay)
+    end
+end
+
+handleCombatLog = function(...)
     local timestamp, subEvent, hideCaster,
           srcGUID, srcName, srcFlags, srcRaidFlags,
           dstGUID, dstName, dstFlags, dstRaidFlags,
@@ -164,10 +213,13 @@ local function handleCombatLog(...)
     end
 
     if not subEvent or not LightsaberCritDB then return end
-    if not isPlayerGUID(srcGUID) then return end
-    if LightsaberCritDB.combatOnly and not isPlayerInCombat() then return end
 
-    local muteDuration = tonumber(LightsaberCritDB.autoMuteDuration) or 0.25
+    local combatSoundScope = getCombatSoundScope()
+    if combatSoundScope == "none" then return end
+
+    local sourceIsPlayer = isPlayerGUID(srcGUID)
+    if combatSoundScope == "player" and not sourceIsPlayer then return end
+    if LightsaberCritDB.combatOnly and not isPlayerInCombat() then return end
 
     -- Auto-attack swings
     if subEvent == "SWING_DAMAGE" then
@@ -175,20 +227,14 @@ local function handleCombatLog(...)
             arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20
 
         if critical then
-            if LSaber.MuteSFXFor then
-                LSaber.MuteSFXFor(muteDuration)
-            end
-            if LSaber.PlayCrit then
-                LSaber.PlayCrit()
-            end
+            muteAndPlay(LSaber.PlayCrit, sourceIsPlayer)
             debug("SWING_DAMAGE crit", amount)
-        else
-            if LSaber.MuteSFXFor then
-                LSaber.MuteSFXFor(muteDuration)
-            end
-            if LightsaberCritDB.swingEnabled and LSaber.PlaySwing then
-                LSaber.PlaySwing(dualWield)
-            end
+        elseif LightsaberCritDB.swingEnabled then
+            muteAndPlay(function(soundDelay)
+                if LSaber.PlaySwing then
+                    LSaber.PlaySwing(dualWield, soundDelay)
+                end
+            end, sourceIsPlayer)
         end
         return
     end
@@ -198,20 +244,14 @@ local function handleCombatLog(...)
         local spellId, spellName, spellSchool, amount, overkill, school, resisted, blocked, absorbed, critical, glancing, crushing =
             arg12, arg13, arg14, arg15, arg16, arg17, arg18, arg19, arg20, arg21, arg22, arg23
         if critical then
-            if LSaber.MuteSFXFor then
-                LSaber.MuteSFXFor(muteDuration)
-            end
-            if LSaber.PlayCrit then
-                LSaber.PlayCrit()
-            end
+            muteAndPlay(LSaber.PlayCrit, sourceIsPlayer)
             debug("SPELL_DAMAGE crit:", spellName, amount)
         elseif LightsaberCritDB.swingEnabled and (spellSchool == 1 or spellName == "Attack") then
-            if LSaber.MuteSFXFor then
-                LSaber.MuteSFXFor(muteDuration)
-            end
-            if LSaber.PlaySwing then
-                LSaber.PlaySwing(dualWield)
-            end
+            muteAndPlay(function(soundDelay)
+                if LSaber.PlaySwing then
+                    LSaber.PlaySwing(dualWield, soundDelay)
+                end
+            end, sourceIsPlayer)
         end
         return
     end
@@ -220,7 +260,7 @@ local function handleCombatLog(...)
     if subEvent == "SPELL_EXTRA_ATTACKS" then
         local spellId, spellName, amount = arg12, arg13, arg15
         if LSaber.PlayProc then
-            LSaber.PlayProc()
+            playWithCombatTiming(LSaber.PlayProc)
         end
         debug("EXTRA_ATTACKS:", spellName, "x"..tostring(amount or "?"))
         return
@@ -231,12 +271,33 @@ local function handleCombatLog(...)
         local spellId, spellName, spellSchool, auraType, amount = arg12, arg13, arg14, arg15, arg16
         if EXTRA_ATTACK_SPELLS[spellId] or (spellName and spellName:find("Thrash")) then
             if LSaber.PlayProc then
-                LSaber.PlayProc()
+                playWithCombatTiming(LSaber.PlayProc)
             end
             debug("AURA_APPLIED:", spellName, "(", auraType or "aura", ")")
         end
         return
     end
+end
+
+-- Callback events must be registered after the handler exists. If Forever's
+-- internal path is unavailable at runtime, fall back to UNIT_COMBAT.
+if useInternalCombatLog then
+    combatLogCallback = (LSaber.RegisterEventCallback or function(frame, eventName, callback)
+        return pcall(frame.RegisterEventCallback, frame, eventName, callback)
+    end)(f, combatLogEvent, function()
+        handleCombatLog()
+    end)
+    if combatLogCallback then
+        getCombatLogEventInfo = internalGetCombatLogEventInfo
+    else
+        useUnitCombatFallback = true
+    end
+elseif not getCombatLogEventInfo then
+    useUnitCombatFallback = LSaber.IsForever
+end
+
+if useUnitCombatFallback then
+    registerUnitEvent(f, "UNIT_COMBAT", "target")
 end
 
 local function handleUnitCombat(unitTarget, combatEvent, flagText)
@@ -247,29 +308,22 @@ local function handleUnitCombat(unitTarget, combatEvent, flagText)
         return
     end
 
-    local muteDuration = tonumber(LightsaberCritDB.autoMuteDuration) or 0.25
+    local combatSoundScope = getCombatSoundScope()
+    if combatSoundScope == "none" then return end
+
+    -- UNIT_COMBAT has no source GUID. In nearby mode the target event is the
+    -- best available local-combat signal; only player mode may auto-mute.
+    local shouldMute = combatSoundScope == "player"
     local critical = flagText and flagText:find("CRITICAL")
     if critical then
-        if LSaber.MuteSFXFor then
-            LSaber.MuteSFXFor(muteDuration)
-        end
-        if LSaber.PlayCrit then
-            LSaber.PlayCrit()
-        end
-    elseif combatEvent == "WOUND" then
-        if LSaber.MuteSFXFor then
-            LSaber.MuteSFXFor(muteDuration)
-        end
-        if LightsaberCritDB.swingEnabled and LSaber.PlaySwing then
-            LSaber.PlaySwing(dualWield)
-        end
+        muteAndPlay(LSaber.PlayCrit, shouldMute)
+    elseif combatEvent == "WOUND" and LightsaberCritDB.swingEnabled then
+        muteAndPlay(function(soundDelay)
+            if LSaber.PlaySwing then
+                LSaber.PlaySwing(dualWield, soundDelay)
+            end
+        end, shouldMute)
     end
-end
-
-if combatLogCallback then
-    f:RegisterEventCallback(combatLogEvent, function()
-        handleCombatLog()
-    end)
 end
 
 local function RefreshOptionsControls()
