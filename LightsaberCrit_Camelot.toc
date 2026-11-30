@@ -1,0 +1,13 @@
+## Interface: 16001
+## Title: LightsaberCrit
+## Version: 2.0.1
+## Notes: Lightsaber crit/proc; improved sound selector; player/nearby scope; audio channel and delay; /lsaber
+## X-Game: Camelot
+## X-Curse-Project-ID: 1365221
+## SavedVariables: LightsaberCritDB
+## OptionalDeps: LibDataBroker-1.1, LibDBIcon-1.0, LibSharedMedia-3.0
+LightsaberCrit_Compat.lua
+LightsaberCrit_Profiles.lua
+LightsaberCrit_Sounds.lua
+LightsaberCrit_UI.lua
+LightsaberCrit.lua

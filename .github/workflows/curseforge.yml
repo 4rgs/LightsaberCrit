@@ -61,11 +61,21 @@ jobs:
           }
 
           versions=()
-          while read -r line; do
-            value=$(echo "$line" | awk '{print $3}')
+          while read -r value; do
+            [[ -z "$value" ]] && continue
             version=$(interface_to_version "$value")
             versions+=("$version")
-          done < <(grep -E '^## Interface' LightsaberCrit.toc)
+          done < <(
+            grep -E '^## Interface' LightsaberCrit.toc \
+              | sed -E 's/^## Interface[^:]*:[[:space:]]*//' \
+              | tr ',' '\n' \
+              | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//'
+          )
+
+          if [[ "${#versions[@]}" -eq 0 ]]; then
+            echo "No interface versions found in LightsaberCrit.toc" >&2
+            exit 1
+          fi
 
           versions_unique=$(printf '%s\n' "${versions[@]}" | sort -u)
           versions_response=$(curl -sS -w "\n%{http_code}" "${accept_header[@]}" "${api_header[@]}" \

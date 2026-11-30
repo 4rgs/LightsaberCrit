@@ -284,11 +284,31 @@ local function UpdateSoundVolumeSliderText(slider, value)
     slider.Text:SetText(string.format("Sound volume: %d%%", math.floor((value or 1) * 100 + 0.5)))
 end
 
+local function UpdateSoundDelaySliderText(slider, value)
+    if not slider or not slider.Text then return end
+    slider.Text:SetText(string.format("Sound delay: %.2f s", value or 0))
+end
+
 local SOUND_TEST_OPTIONS = {
     { value = "crit", label = "Crit" },
     { value = "proc", label = "Proc" },
     { value = "swing1", label = "Swing 1" },
     { value = "swing2", label = "Swing 2" },
+}
+
+local SOUND_CHANNEL_OPTIONS = {
+    { value = "Master", label = "Master" },
+    { value = "SFX", label = "SFX (Effects)" },
+    { value = "Music", label = "Music" },
+    { value = "Ambience", label = "Ambience" },
+    { value = "Dialog", label = "Dialog" },
+    { value = "Talking Head", label = "Talking Head" },
+}
+
+local COMBAT_SOUND_SCOPE_OPTIONS = {
+    { value = "player", label = "Only my character" },
+    { value = "nearby", label = "All nearby combat" },
+    { value = "none", label = "Disabled" },
 }
 
 local PROFILE_MODE_OPTIONS = {
@@ -339,29 +359,91 @@ local function GetSoundTestLabel(value)
     return SOUND_TEST_OPTIONS[1].label
 end
 
-local function SetDropdownMaxHeight(dropdown, maxItems)
-    if not dropdown then return end
-    local count = maxItems or 12
-    if UIDropDownMenu_SetMaxVisibleButtons then
-        UIDropDownMenu_SetMaxVisibleButtons(dropdown, count)
+local function GetSoundChannelLabel(value)
+    for _, option in ipairs(SOUND_CHANNEL_OPTIONS) do
+        if option.value == value then
+            return option.label
+        end
     end
-    dropdown.maxButtons = count
-    local buttonHeight = UIDROPDOWNMENU_BUTTON_HEIGHT or 16
-    local borderHeight = UIDROPDOWNMENU_BORDER_HEIGHT or 0
-    dropdown.maxHeight = (buttonHeight * count) + borderHeight
+    return SOUND_CHANNEL_OPTIONS[1].label
 end
 
-local function BuildSoundListEntries()
-    local entries = {
-        { label = "Default (LightsaberCrit)", value = "" },
-    }
+local function GetCombatSoundScopeLabel(value)
+    for _, option in ipairs(COMBAT_SOUND_SCOPE_OPTIONS) do
+        if option.value == value then
+            return option.label
+        end
+    end
+    return COMBAT_SOUND_SCOPE_OPTIONS[1].label
+end
+
+local PopulateSoundListMenu
+local UpdateSoundListDropdown
+
+local function GetCurrentSoundLabel(kind)
+    local override = GetSoundOverride(kind or (LightsaberCritDB and LightsaberCritDB.soundTest) or "crit")
+    if override and override ~= "" then
+        return override
+    end
+    return "Default (LightsaberCrit)"
+end
+
+local function SoundMatchesQuery(label, query)
+    query = string.lower(query or "")
+    if query == "" then
+        return true
+    end
+    return string.find(string.lower(label or ""), query, 1, true) ~= nil
+end
+
+local function BuildSoundListEntries(query, kind)
+    local entries = {}
+    local seen = {}
+    local selected = GetSoundOverride(kind) or ""
+
+    local function add(label, value, disabled)
+        if not seen[value] and SoundMatchesQuery(label, query) then
+            entries[#entries + 1] = {
+                label = label,
+                value = value,
+                disabled = disabled,
+            }
+            seen[value] = true
+        end
+    end
+
+    add("Default (LightsaberCrit)", "")
+
     local list = GetLSMSoundList()
     if list then
-        for _, name in ipairs(list) do
-            entries[#entries + 1] = { label = name, value = name }
+        if selected ~= "" then
+            local selectedFound = false
+            for _, name in ipairs(list) do
+                if name == selected then
+                    selectedFound = true
+                    break
+                end
+            end
+            if not selectedFound then
+                add(selected .. " (current)", selected)
+            end
         end
+        for _, name in ipairs(list) do
+            add(name, name)
+        end
+    elseif selected ~= "" then
+        add(selected .. " (current)", selected)
+        add("LibSharedMedia not available", "__unavailable__", true)
     else
-        entries[#entries + 1] = { label = "LibSharedMedia not available", value = nil, disabled = true }
+        add("LibSharedMedia not available", "__unavailable__", true)
+    end
+
+    if #entries == 0 then
+        entries[1] = {
+            label = "No matching sounds",
+            value = "__empty__",
+            disabled = true,
+        }
     end
     return entries
 end
@@ -371,32 +453,107 @@ local function EnsureSoundListMenu(dropdown)
 
     local backdropTemplate = BackdropTemplateMixin and "BackdropTemplate" or nil
     local menu = CreateFrame("Frame", nil, UIParent, backdropTemplate)
+    menu:SetSize(320, 410)
     menu:SetFrameStrata("FULLSCREEN_DIALOG")
-    menu:SetBackdrop({
-        bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
-        edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
-        tile = true,
-        tileSize = 16,
-        edgeSize = 16,
-        insets = { left = 3, right = 3, top = 3, bottom = 3 },
-    })
-    menu:SetBackdropColor(0, 0, 0, 0.9)
     menu:EnableMouse(true)
-    menu:Hide()
+    if menu.SetClampedToScreen then
+        menu:SetClampedToScreen(true)
+    end
+    if menu.SetBackdrop then
+        menu:SetBackdrop({
+            bgFile = "Interface\\DialogFrame\\UI-DialogBox-Background",
+            edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border",
+            tile = true,
+            tileSize = 16,
+            edgeSize = 16,
+            insets = { left = 3, right = 3, top = 3, bottom = 3 },
+        })
+        menu:SetBackdropColor(0, 0, 0, 0.96)
+    end
+
+    local title = menu:CreateFontString(nil, "ARTWORK", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 14, -12)
+    title:SetText("Choose sound")
+    menu.title = title
+
+    local currentText = menu:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    currentText:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 2, -2)
+    currentText:SetText("Current: Default (LightsaberCrit)")
+    menu.currentText = currentText
+
+    local close = CreateFrame("Button", nil, menu, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", -2, -2)
+    close:SetScript("OnClick", function()
+        menu:Hide()
+    end)
+    menu.close = close
+
+    local search = CreateFrame("EditBox", nil, menu, "InputBoxTemplate")
+    search:SetAutoFocus(false)
+    search:SetSize(270, 22)
+    search:SetPoint("TOPLEFT", 14, -52)
+    search:SetTextInsets(6, 6, 0, 0)
+    search:SetScript("OnTextChanged", function(self)
+        if PopulateSoundListMenu then
+            PopulateSoundListMenu(dropdown, self:GetText())
+        end
+    end)
+    search:SetScript("OnEscapePressed", function()
+        menu:Hide()
+    end)
+    menu.search = search
+
+    local hint = menu:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    hint:SetPoint("TOPLEFT", search, "BOTTOMLEFT", 2, -4)
+    hint:SetText("Type to filter sounds. Click one to make it the current sound.")
+    hint:SetTextColor(0.65, 0.65, 0.65)
+    menu.hint = hint
+
+    local previewButton = CreateButton(menu, "Preview", 86, 22)
+    previewButton:SetPoint("BOTTOMLEFT", 12, 10)
+    previewButton:SetScript("OnClick", function()
+        local kind = LightsaberCritDB and LightsaberCritDB.soundTest or "crit"
+        local selected = GetSoundOverride(kind)
+        if LSaber.PreviewSoundFor then
+            LSaber.PreviewSoundFor(kind, selected)
+        end
+    end)
+    previewButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Play the current sound", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    previewButton:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    menu.previewButton = previewButton
+
+    local defaultButton = CreateButton(menu, "Use default", 100, 22)
+    defaultButton:SetPoint("LEFT", previewButton, "RIGHT", 6, 0)
+    defaultButton:SetScript("OnClick", function()
+        local kind = LightsaberCritDB and LightsaberCritDB.soundTest or "crit"
+        SetSoundOverride(kind, nil)
+        UpdateSoundListDropdown(dropdown)
+        PopulateSoundListMenu(dropdown, menu.search:GetText())
+    end)
+    defaultButton:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Restore the built-in sound", 1, 1, 1)
+        GameTooltip:Show()
+    end)
+    defaultButton:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
+    menu.defaultButton = defaultButton
 
     local scrollFrame = CreateFrame("ScrollFrame", nil, menu, "UIPanelScrollFrameTemplate")
-    scrollFrame:SetPoint("TOPLEFT", 8, -8)
-    scrollFrame:SetPoint("BOTTOMRIGHT", -28, 8)
+    scrollFrame:SetPoint("TOPLEFT", 12, -96)
+    scrollFrame:SetPoint("BOTTOMRIGHT", -30, 44)
     scrollFrame:EnableMouseWheel(true)
     scrollFrame:SetScript("OnMouseWheel", function(self, delta)
         local max = math.max(0, (menu.contentHeight or 0) - self:GetHeight())
-        local nextValue = self:GetVerticalScroll() - (delta * 18)
-        if nextValue < 0 then
-            nextValue = 0
-        elseif nextValue > max then
-            nextValue = max
-        end
-        self:SetVerticalScroll(nextValue)
+        local nextValue = self:GetVerticalScroll() - (delta * 22)
+        self:SetVerticalScroll(math.max(0, math.min(max, nextValue)))
     end)
 
     local scrollChild = CreateFrame("Frame", nil, scrollFrame)
@@ -410,80 +567,76 @@ local function EnsureSoundListMenu(dropdown)
 
     local catcher = CreateFrame("Frame", nil, UIParent)
     catcher:SetAllPoints(UIParent)
-    catcher:SetFrameStrata("DIALOG")
+    catcher:SetFrameStrata("FULLSCREEN")
     catcher:EnableMouse(true)
     catcher:Hide()
     catcher:SetScript("OnMouseDown", function()
-        if menu:IsShown() then
-            menu:Hide()
-        end
+        menu:Hide()
     end)
-    dropdown.menuCatcher = catcher
+    menu.catcher = catcher
 
     menu:SetScript("OnHide", function()
         catcher:Hide()
+        search:ClearFocus()
     end)
 
     dropdown.menu = menu
     return menu
 end
 
-local function PopulateSoundListMenu(dropdown)
+PopulateSoundListMenu = function(dropdown, query)
     local menu = EnsureSoundListMenu(dropdown)
-    local entries = BuildSoundListEntries()
-    local rowHeight = UIDROPDOWNMENU_BUTTON_HEIGHT or 16
-    local visible = math.min(#entries, menu.maxVisible or 12)
-    local listWidth = dropdown.listWidth or 180
-    local menuWidth = listWidth + 28
-
-    menu:SetSize(menuWidth, (visible * rowHeight) + 12)
-
-    local rowWidth = menu.scrollFrame:GetWidth()
-    if rowWidth == 0 then
-        rowWidth = menuWidth - 28
+    local kind = LightsaberCritDB and LightsaberCritDB.soundTest or "crit"
+    local entries = BuildSoundListEntries(query, kind)
+    local rowHeight = 22
+    local listWidth = menu.scrollFrame:GetWidth()
+    if listWidth <= 0 then
+        listWidth = 268
     end
 
     menu.contentHeight = #entries * rowHeight
-    menu.scrollChild:SetSize(rowWidth, menu.contentHeight)
+    menu.scrollChild:SetSize(listWidth, math.max(menu.contentHeight, 1))
     menu.scrollFrame:SetVerticalScroll(0)
 
-    local selected = GetSoundOverride((LightsaberCritDB and LightsaberCritDB.soundTest) or "crit") or ""
-
+    local selected = GetSoundOverride(kind) or ""
+    if menu.currentText then
+        menu.currentText:SetText("Current: " .. GetCurrentSoundLabel(kind))
+    end
     for index, entry in ipairs(entries) do
         local row = menu.rows[index]
         if not row then
             row = CreateFrame("Button", nil, menu.scrollChild)
             row:SetHighlightTexture("Interface\\QuestFrame\\UI-QuestTitleHighlight")
             row.text = row:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
-            row.text:SetPoint("LEFT", 6, 0)
+            row.text:SetPoint("LEFT", 8, 0)
+            row.text:SetPoint("RIGHT", -8, 0)
+            row.text:SetJustifyH("LEFT")
             menu.rows[index] = row
         end
-        row:SetSize(rowWidth, rowHeight)
+        row:SetSize(listWidth, rowHeight)
         row:ClearAllPoints()
         row:SetPoint("TOPLEFT", 0, -((index - 1) * rowHeight))
         row.text:SetText(entry.label)
+        row.soundValue = entry.value
 
         if entry.disabled then
             row.text:SetTextColor(0.5, 0.5, 0.5)
             row:SetScript("OnClick", nil)
         else
-            if entry.value == selected then
-                row.text:SetTextColor(1, 0.82, 0)
-            else
-                row.text:SetTextColor(1, 1, 1)
-            end
-            row:SetScript("OnClick", function()
-                local kind = LightsaberCritDB.soundTest or "crit"
-                if entry.value == "" then
-                    SetSoundOverride(kind, nil)
+            row.text:SetTextColor(entry.value == selected and 1 or 0.9, entry.value == selected and 0.82 or 0.9, entry.value == selected and 0 or 0.9)
+            row:SetScript("OnClick", function(self)
+                local selectedKind = LightsaberCritDB.soundTest or "crit"
+                if self.soundValue == "" then
+                    SetSoundOverride(selectedKind, nil)
                 else
-                    SetSoundOverride(kind, entry.value)
+                    SetSoundOverride(selectedKind, self.soundValue)
                 end
+                -- The picked sound becomes the current one for this event.
                 UpdateSoundListDropdown(dropdown)
+                PopulateSoundListMenu(dropdown, menu.search:GetText())
                 menu:Hide()
             end)
         end
-
         row:Show()
     end
 
@@ -498,13 +651,13 @@ local function ToggleSoundListMenu(dropdown)
         menu:Hide()
         return
     end
-    PopulateSoundListMenu(dropdown)
     menu:ClearAllPoints()
-    menu:SetPoint("TOPLEFT", dropdown, "BOTTOMLEFT", 16, 2)
-    if dropdown.menuCatcher then
-        dropdown.menuCatcher:Show()
-    end
+    menu:SetPoint("TOPLEFT", dropdown, "BOTTOMLEFT", 0, -4)
+    menu.search:SetText("")
+    PopulateSoundListMenu(dropdown, "")
+    menu.catcher:Show()
     menu:Show()
+    menu.search:SetFocus()
 end
 
 local function PlaySelectedSound()
@@ -562,14 +715,35 @@ local function UpdateProfileControls(controls)
     end
 end
 
-local function UpdateSoundListDropdown(dropdown)
+UpdateSoundListDropdown = function(dropdown)
     if not dropdown or not LightsaberCritDB then return end
     local kind = LightsaberCritDB.soundTest or "crit"
     local override = GetSoundOverride(kind)
-    if UIDropDownMenu_SetSelectedValue then
-        UIDropDownMenu_SetSelectedValue(dropdown, override or "")
+    local label = override and override ~= "" and override or "Default (LightsaberCrit)"
+    if dropdown.SetText then
+        dropdown:SetText(label)
+    elseif UIDropDownMenu_SetText then
+        UIDropDownMenu_SetText(dropdown, label)
     end
-    UIDropDownMenu_SetText(dropdown, override or "Default (LightsaberCrit)")
+    dropdown.soundValue = override or ""
+end
+
+local function UpdateSoundChannelDropdown(dropdown)
+    if not dropdown or not LightsaberCritDB then return end
+    local value = LightsaberCritDB.soundChannel or "Master"
+    if UIDropDownMenu_SetSelectedValue then
+        UIDropDownMenu_SetSelectedValue(dropdown, value)
+    end
+    UIDropDownMenu_SetText(dropdown, GetSoundChannelLabel(value))
+end
+
+local function UpdateCombatSoundScopeDropdown(dropdown)
+    if not dropdown or not LightsaberCritDB then return end
+    local value = LightsaberCritDB.combatSoundScope or "player"
+    if UIDropDownMenu_SetSelectedValue then
+        UIDropDownMenu_SetSelectedValue(dropdown, value)
+    end
+    UIDropDownMenu_SetText(dropdown, GetCombatSoundScopeLabel(value))
 end
 
 local function AddSoundTestControls(parent, anchor)
@@ -584,23 +758,52 @@ local function AddSoundTestControls(parent, anchor)
     end
 
     local typeDropdown = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
-    local soundListDropdown = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
-    typeDropdown:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", -16, -8)
+    local soundListDropdown = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    local channelDropdown = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
+    local scopeDropdown = CreateFrame("Frame", nil, parent, "UIDropDownMenuTemplate")
+
+    local typeLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    typeLabel:SetPoint("TOPLEFT", anchor, "BOTTOMLEFT", 16, -4)
+    typeLabel:SetText("Test event:")
+    typeDropdown:SetPoint("TOPLEFT", typeLabel, "BOTTOMLEFT", -16, -2)
     UIDropDownMenu_SetWidth(typeDropdown, 120)
-    soundListDropdown:SetPoint("TOPLEFT", typeDropdown, "BOTTOMLEFT", 0, -6)
-    UIDropDownMenu_SetWidth(soundListDropdown, 180)
-    soundListDropdown.listWidth = 180
-    local listButton = soundListDropdown.Button or (soundListDropdown:GetName() and _G[soundListDropdown:GetName().."Button"])
-    if listButton then
-        listButton:SetScript("OnClick", function()
-            ToggleSoundListMenu(soundListDropdown)
-        end)
-    end
+
+    local soundLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    soundLabel:SetPoint("TOPLEFT", typeDropdown, "BOTTOMLEFT", 16, -2)
+    soundLabel:SetText("Sound file:")
+    soundListDropdown:SetSize(180, 22)
+    soundListDropdown:SetPoint("TOPLEFT", soundLabel, "BOTTOMLEFT", -16, -2)
+    soundListDropdown:SetText("Default (LightsaberCrit)")
+    soundListDropdown:SetScript("OnClick", function()
+        ToggleSoundListMenu(soundListDropdown)
+    end)
+    soundListDropdown:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Choose sound", 1, 1, 1)
+        GameTooltip:AddLine("Search, preview, or restore the default.", 0.8, 0.8, 0.8)
+        GameTooltip:Show()
+    end)
+    soundListDropdown:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+    end)
     soundListDropdown:SetScript("OnHide", function()
         if soundListDropdown.menu then
             soundListDropdown.menu:Hide()
         end
     end)
+
+    local channelLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    channelLabel:SetPoint("TOPLEFT", soundListDropdown, "BOTTOMLEFT", 16, -2)
+    channelLabel:SetText("Audio channel:")
+    channelDropdown:SetPoint("TOPLEFT", channelLabel, "BOTTOMLEFT", -16, -2)
+    UIDropDownMenu_SetWidth(channelDropdown, 180)
+
+    local scopeLabel = parent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
+    scopeLabel:SetPoint("TOPLEFT", channelDropdown, "BOTTOMLEFT", 16, -2)
+    scopeLabel:SetText("Combat sounds:")
+    scopeDropdown:SetPoint("TOPLEFT", scopeLabel, "BOTTOMLEFT", -16, -2)
+    UIDropDownMenu_SetWidth(scopeDropdown, 180)
+    scopeDropdown.tooltipText = "Choose whether automatic combat sounds use your character, events received from nearby combat, or are disabled."
 
     UIDropDownMenu_Initialize(typeDropdown, function(_, level)
         for _, option in ipairs(SOUND_TEST_OPTIONS) do
@@ -616,16 +819,50 @@ local function AddSoundTestControls(parent, anchor)
         end
     end)
 
+    UIDropDownMenu_Initialize(channelDropdown, function(_, level)
+        for _, option in ipairs(SOUND_CHANNEL_OPTIONS) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = option.label
+            info.value = option.value
+            info.func = function()
+                LightsaberCritDB.soundChannel = option.value
+                UpdateSoundChannelDropdown(channelDropdown)
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+
+    UIDropDownMenu_Initialize(scopeDropdown, function(_, level)
+        for _, option in ipairs(COMBAT_SOUND_SCOPE_OPTIONS) do
+            local info = UIDropDownMenu_CreateInfo()
+            info.text = option.label
+            info.value = option.value
+            info.func = function()
+                LightsaberCritDB.combatSoundScope = option.value
+                UpdateCombatSoundScopeDropdown(scopeDropdown)
+            end
+            UIDropDownMenu_AddButton(info, level)
+        end
+    end)
+
     UpdateSoundDropdown(typeDropdown)
     UpdateSoundListDropdown(soundListDropdown)
+    UpdateSoundChannelDropdown(channelDropdown)
+    UpdateCombatSoundScopeDropdown(scopeDropdown)
 
     local playButton = CreateButton(parent, "Play", 90, 22)
-    playButton:SetPoint("LEFT", typeDropdown, "RIGHT", -6, 2)
+    playButton:SetPoint("TOPLEFT", typeDropdown, "TOPRIGHT", -6, 0)
     playButton:SetScript("OnClick", PlaySelectedSound)
 
     return {
         dropdown = typeDropdown,
         soundListDropdown = soundListDropdown,
+        soundLabel = soundLabel,
+        typeLabel = typeLabel,
+        channelDropdown = channelDropdown,
+        channelLabel = channelLabel,
+        scopeDropdown = scopeDropdown,
+        scopeLabel = scopeLabel,
         playButton = playButton,
     }
 end
@@ -677,7 +914,7 @@ local function AddProfileControls(parent, anchor)
         self:ClearFocus()
     end)
 
-    local manualButton = CreateButton(parent, "Usar", 60, 20)
+    local manualButton = CreateButton(parent, "Use", 60, 20)
     manualButton:SetPoint("LEFT", manualEdit, "RIGHT", 6, 0)
     manualButton:SetScript("OnClick", function()
         if LSaber.SetManualProfileKey then
@@ -717,8 +954,12 @@ local function RefreshOptionsControls()
         optionsControls.minimap:SetChecked(not LightsaberCritDB.minimap.hide)
         optionsControls.soundVolume:SetValue(LightsaberCritDB.soundVolume or 1.0)
         UpdateSoundVolumeSliderText(optionsControls.soundVolume, optionsControls.soundVolume:GetValue())
+        optionsControls.soundDelay:SetValue(tonumber(LightsaberCritDB.soundDelay) or 0)
+        UpdateSoundDelaySliderText(optionsControls.soundDelay, optionsControls.soundDelay:GetValue())
         UpdateSoundDropdown(optionsControls.soundDropdown)
         UpdateSoundListDropdown(optionsControls.soundListDropdown)
+        UpdateSoundChannelDropdown(optionsControls.channelDropdown)
+        UpdateCombatSoundScopeDropdown(optionsControls.scopeDropdown)
         UpdateProfileControls(optionsControls.profileControls)
     end
     if configControls then
@@ -729,8 +970,12 @@ local function RefreshOptionsControls()
         configControls.minimap:SetChecked(not LightsaberCritDB.minimap.hide)
         configControls.soundVolume:SetValue(LightsaberCritDB.soundVolume or 1.0)
         UpdateSoundVolumeSliderText(configControls.soundVolume, configControls.soundVolume:GetValue())
+        configControls.soundDelay:SetValue(tonumber(LightsaberCritDB.soundDelay) or 0)
+        UpdateSoundDelaySliderText(configControls.soundDelay, configControls.soundDelay:GetValue())
         UpdateSoundDropdown(configControls.soundDropdown)
         UpdateSoundListDropdown(configControls.soundListDropdown)
+        UpdateSoundChannelDropdown(configControls.channelDropdown)
+        UpdateCombatSoundScopeDropdown(configControls.scopeDropdown)
         UpdateProfileControls(configControls.profileControls)
     end
 end
@@ -783,8 +1028,18 @@ local function BuildOptionsControls(parent, anchor)
         UpdateSoundVolumeSliderText(self, rounded)
     end)
 
-    local soundControls = AddSoundTestControls(parent, volumeSlider)
-    local profileControls, profileAnchor = AddProfileControls(parent, soundControls.soundListDropdown or soundControls.playButton)
+    local delaySlider = CreateSlider(parent, "Sound delay:", 0.00, 1.00, 0.05)
+    delaySlider:SetPoint("TOPLEFT", volumeSlider, "BOTTOMLEFT", 0, -24)
+    delaySlider:SetScript("OnValueChanged", function(self, value)
+        local step = 0.05
+        local rounded = math.floor((value / step) + 0.5) * step
+        LightsaberCritDB.soundDelay = rounded
+        UpdateSoundDelaySliderText(self, rounded)
+    end)
+    UpdateSoundDelaySliderText(delaySlider, LightsaberCritDB.soundDelay or 0)
+
+    local soundControls = AddSoundTestControls(parent, delaySlider)
+    local profileControls, profileAnchor = AddProfileControls(parent, soundControls.scopeDropdown or soundControls.channelDropdown or soundControls.soundListDropdown or soundControls.playButton)
 
     return {
         swing = swingCheck,
@@ -793,8 +1048,11 @@ local function BuildOptionsControls(parent, anchor)
         learn = learnCheck,
         minimap = minimapCheck,
         soundVolume = volumeSlider,
+        soundDelay = delaySlider,
         soundDropdown = soundControls.dropdown,
         soundListDropdown = soundControls.soundListDropdown,
+        channelDropdown = soundControls.channelDropdown,
+        scopeDropdown = soundControls.scopeDropdown,
         profileControls = profileControls,
     }, profileAnchor or soundControls.playButton or minimapCheck
 end
@@ -838,7 +1096,7 @@ local function EnsureConfigFrame()
     if configFrame then return configFrame end
 
     configFrame = CreateFrame("Frame", "LightsaberCritConfigFrame", UIParent, "BasicFrameTemplateWithInset")
-    configFrame:SetSize(320, 480)
+    configFrame:SetSize(320, 600)
     configFrame:SetPoint("CENTER")
     configFrame:SetMovable(true)
     configFrame:EnableMouse(true)
